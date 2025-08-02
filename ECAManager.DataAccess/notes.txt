@@ -1,0 +1,7 @@
+dotnet ef migrations add InitialCreate --startup-project ../ECAManager.WebApi
+dotnet ef database update --startup-project ../ECAManager.WebApi
+
+
+
+Add-Migration InitialCreate -StartupProject ECAManager.WebApi
+Update-Database -StartupProject ECAManager.WebApi

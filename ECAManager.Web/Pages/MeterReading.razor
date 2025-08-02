@@ -1,0 +1,211 @@
+﻿@page "/meter-reading"
+@inject IHttpClientFactory ClientFactory
+@inject IConfiguration config
+
+@using System.Net.Http.Headers
+@using Microsoft.AspNetCore.Components.Forms
+@using ECAManager.Web.Data
+
+<h3>Energy Company Account Manager</h3>
+
+<div class="action-bar">
+    <button @onclick="ResetPage" type="button" class="reset-btn">Reset</button>
+@if (ShowFileInput)
+{
+        <label class="input-file-label">
+            Select Meter Reading File
+            <InputFile OnChange="HandleFileUpload" accept=".csv" />
+        </label>
+}
+@if (IsFileValid)
+{
+        <button @onclick="UploadFile" class="input-file-label" style="background:#27ae60;">Submit Meter Readings</button>
+}
+</div>
+
+@if (!string.IsNullOrEmpty(ValidationMessage))
+{
+    <div class="validation-message">@ValidationMessage</div>
+}
+
+@if (SuccessReads != null && SuccessReads.Any())
+{
+    <div class="accordion">
+        <div class="accordion-header" @onclick="ToggleSuccessAccordion" style="cursor:pointer;display:flex;align-items:center;">
+            <span>@(ShowSuccessAccordion ? "▼" : "►")</span>
+            <span style="margin-left:8px;">Success (@SuccessReads.Count())</span>
+        </div>
+        @if (ShowSuccessAccordion)
+        {
+            <div class="accordion-body">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Account ID</th>
+                            <th>Date</th>
+                            <th>Meter Reading</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var item in SuccessReads)
+                        {
+                            <tr>
+                                <td>@item.AccountId</td>
+                                <td>@item.MeterReadingDateTime.ToString("g")</td>
+                                <td>@item.MeterReadValue</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </div>
+}
+
+@if (FailReads != null && FailReads.Any())
+{
+    <div class="accordion">
+        <div class="accordion-header" @onclick="ToggleFailAccordion" style="cursor:pointer;display:flex;align-items:center;">
+            <span>@(ShowFailAccordion ? "▼" : "►")</span>
+            <span style="margin-left:8px;">Fail (@FailReads.Count())</span>
+        </div>
+        @if (ShowFailAccordion)
+        {
+            <div class="accordion-body">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Account ID</th>
+                            <th>Date</th>
+                            <th>Meter Reading</th>
+                            <th>Message</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var item in FailReads)
+                        {
+                            <tr>
+                                <td>@item.AccountId</td>
+                                <td>@item.MeterReadingDateTime.ToString("g")</td>
+                                <td>@item.MeterReadValue</td>
+                                <td>@item.Message</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </div>
+}
+
+
+@code {
+    IBrowserFile? CsvFile;
+    string? ValidationMessage;
+    bool IsFileValid = false;
+    IEnumerable<ProcessedMeters>? SuccessReads = new List<ProcessedMeters>();
+    IEnumerable<ProcessedMeters>? FailReads = new List<ProcessedMeters>();
+
+    bool ShowSuccessAccordion = false;
+    bool ShowFailAccordion = false;
+    bool ShowFileInput = true;
+
+    private async Task HandleFileUpload(InputFileChangeEventArgs e)
+    {
+        CsvFile = e.File;
+
+        if (CsvFile == null || !CsvFile.Name.EndsWith(".csv", StringComparison.OrdinalIgnoreCase))
+        {
+            ValidationMessage = "Please upload a valid .csv file.";
+            IsFileValid = false;
+            return;
+        }
+
+        using var streamReader = new StreamReader(CsvFile.OpenReadStream());
+        var csvContent = await streamReader.ReadToEndAsync();
+
+        if (ValidateCsv(csvContent))
+        {
+            ValidationMessage = null;
+            IsFileValid = true;
+        }
+        else
+        {
+            ValidationMessage = "CSV structure appears invalid. Check headers and formatting.";
+            IsFileValid = false;
+        }
+    }
+
+    private bool ValidateCsv(string content)
+    {
+        var lines = content.Split('\n');
+        if (lines.Length == 0) return false;
+
+        var headers = lines[0].Split(',');
+
+        var headings = config["MeterReadingSettings:Headings"] ?? string.Empty;
+        var expected = headings.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);      
+
+        return expected.All(h => headers.Contains(h.Trim(), StringComparer.OrdinalIgnoreCase));
+    }
+
+    private async Task UploadFile()
+    {
+        if (CsvFile is null) return;
+
+        using var stream = CsvFile.OpenReadStream();
+        var content = new MultipartFormDataContent();
+        var fileContent = new StreamContent(stream);
+        fileContent.Headers.ContentType = new MediaTypeHeaderValue("text/csv");
+
+        content.Add(fileContent, "file", CsvFile.Name);
+
+        var client = ClientFactory.CreateClient("MeterUploader");
+        var response = await client.PostAsync("/meter-reading-uploads", content);
+
+        if (response.IsSuccessStatusCode)
+        {
+            var processedReads = await response.Content.ReadFromJsonAsync<List<ProcessedMeters>>();
+            SuccessReads = processedReads.Where(pr => pr.IsValid == true);
+            FailReads = processedReads.Where(pr => pr.IsValid != true);
+
+            if (SuccessReads.Any())
+            {
+                ValidationMessage = "Upload successful.";
+            }
+            else{
+                ValidationMessage = "Upload completed, but no valid readings found.";
+            }
+            
+            IsFileValid = false;
+        }
+        else
+        {
+            ValidationMessage = $"Upload failed: {response.StatusCode}";
+        }
+    }
+
+    private async void ResetPage()
+    {
+        CsvFile = null;
+        ValidationMessage = null;
+        IsFileValid = false;
+        SuccessReads = new List<ProcessedMeters>();
+        FailReads = new List<ProcessedMeters>();
+        ShowFileInput = false;
+        StateHasChanged();
+        await Task.Yield(); 
+        ShowFileInput = true;
+        StateHasChanged();
+    }
+
+    private void ToggleSuccessAccordion()
+    {
+        ShowSuccessAccordion = !ShowSuccessAccordion;
+    }
+
+    private void ToggleFailAccordion()
+    {
+        ShowFailAccordion = !ShowFailAccordion;
+    }
+}
